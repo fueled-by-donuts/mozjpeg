@@ -25,6 +25,7 @@
 #include "jchuff.h"
 #include "jpeg_nbits.h"
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 
 
@@ -77,6 +78,9 @@ typedef struct {
   FAST_FLOAT *float_divisors[NUM_QUANT_TBLS];
   FAST_FLOAT *float_workspace;
 #endif
+
+  /* work area for SIMD trellis quantization, or NULL if it can't be used */
+  void *trellis_workspace;
 } my_fdct_controller;
 
 typedef my_fdct_controller *my_fdct_ptr;
@@ -932,6 +936,23 @@ LOCAL(int) get_num_dc_trellis_candidates(int dc_quantval) {
   return MIN(DC_TRELLIS_MAX_CANDIDATES, (2 + 60 / dc_quantval)|1);
 }
 
+/* The SIMD version evaluates every expression in single precision, in the order
+ * in which it is written, and without fused multiply-add.  Use it only if the
+ * compiler does the same with the C code below, so that both always choose the
+ * same coefficients.  CMakeLists.txt checks the compiler and its flags, because
+ * not all of them can be seen here.
+ */
+#if defined(WITH_TRELLIS_SIMD) && BITS_IN_JSAMPLE == 8 && \
+    defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0 && \
+    !defined(__FMA__) && !defined(__FMA4__) && !defined(__AVX512F__) && \
+    !defined(__FAST_MATH__) && !defined(__ASSOCIATIVE_MATH__) && \
+    !defined(__RECIPROCAL_MATH__)
+#define USE_TRELLIS_SIMD
+#define TRELLIS_DC  do_dc
+#else
+#define TRELLIS_DC  cinfo->master->trellis_quant_dc
+#endif
+
 #if BITS_IN_JSAMPLE == 8
 GLOBAL(void)
 quantize_trellis(j_compress_ptr cinfo, c_derived_tbl *dctbl, c_derived_tbl *actbl, JBLOCKROW coef_blocks, JBLOCKROW src, JDIMENSION num_blocks,
@@ -971,6 +992,10 @@ quantize_trellis(j_compress_ptr cinfo, c_derived_tbl *dctbl, c_derived_tbl *actb
   int mode = 1;
   float lambda_table[DCTSIZE2];
   const int dc_trellis_candidates = get_num_dc_trellis_candidates(qtbl->quantval[0]);
+#ifdef USE_TRELLIS_SIMD
+  /* FALSE once the SIMD code has done it */
+  boolean do_ac = TRUE, do_dc = cinfo->master->trellis_quant_dc;
+#endif
   
   Ss = cinfo->Ss;
   Se = cinfo->Se;
@@ -978,6 +1003,34 @@ quantize_trellis(j_compress_ptr cinfo, c_derived_tbl *dctbl, c_derived_tbl *actb
     Ss = 1;
   if (Se < Ss)
     return;
+
+#ifdef USE_TRELLIS_SIMD
+  if (((my_fdct_ptr)cinfo->fdct)->trellis_workspace != NULL &&
+      !cinfo->master->trellis_eob_opt && cinfo->data_precision == 8) {
+    boolean simd_dc = do_dc &&
+                      !(coef_blocks_above && src_above &&
+                        cinfo->master->trellis_delta_dc_weight > 0.0);
+    double lambda_num, lambda_den = 0.0;
+    int done;
+
+    if (cinfo->master->lambda_log_scale2 > 0.0) {
+      lambda_num = pow(2.0, cinfo->master->lambda_log_scale1);
+      lambda_den = pow(2.0, cinfo->master->lambda_log_scale2);
+    } else
+      lambda_num = pow(2.0, cinfo->master->lambda_log_scale1 - 12.0);
+
+    done = jsimd_quantize_trellis
+      (((my_fdct_ptr)cinfo->fdct)->trellis_workspace, coef_blocks, src,
+       num_blocks, Ss, Se, qtbl->quantval, dctbl->ehufsi, actbl->ehufsi,
+       lambda_num, lambda_den, simd_dc ? dc_trellis_candidates : 0,
+       last_dc_val);
+    if (done >= 1)
+      do_ac = FALSE;
+    if (done >= 2)
+      do_dc = FALSE;
+  }
+#endif
+
   if (cinfo->master->trellis_eob_opt) {
     accumulated_zero_block_cost = (float *)malloc((num_blocks + 1) * sizeof(float));
     accumulated_block_cost = (float *)malloc((num_blocks + 1) * sizeof(float));
@@ -995,7 +1048,7 @@ quantize_trellis(j_compress_ptr cinfo, c_derived_tbl *dctbl, c_derived_tbl *actb
     requires_eob[0] = 0;
   }
   
-  if (cinfo->master->trellis_quant_dc) {
+  if (TRELLIS_DC) {
     for (i = 0; i < dc_trellis_candidates; i++) {
       accumulated_dc_cost[i] = (float *)malloc(num_blocks * sizeof(float));
       dc_cost_backtrack[i] = (int *)malloc(num_blocks * sizeof(int));
@@ -1042,7 +1095,7 @@ quantize_trellis(j_compress_ptr cinfo, c_derived_tbl *dctbl, c_derived_tbl *actb
     accumulated_cost[Ss-1] = 0.0;
 
     /* Do DC coefficient */
-    if (cinfo->master->trellis_quant_dc) {
+    if (TRELLIS_DC) {
       int sign = src[bi][0] >> 31;
       int x = abs(src[bi][0]);
       int q = 8 * qtbl->quantval[0];
@@ -1116,6 +1169,14 @@ quantize_trellis(j_compress_ptr cinfo, c_derived_tbl *dctbl, c_derived_tbl *actb
         }
       }
     }
+
+#ifdef USE_TRELLIS_SIMD
+    if (!do_ac) {
+      if (!do_dc)
+        break;
+      continue;
+    }
+#endif
 
     /* Do AC coefficients */
     for (i = Ss; i <= Se; i++) {
@@ -1305,7 +1366,7 @@ quantize_trellis(j_compress_ptr cinfo, c_derived_tbl *dctbl, c_derived_tbl *actb
     }
   }
   
-  if (cinfo->master->trellis_quant_dc) {
+  if (TRELLIS_DC) {
     j = 0;
     for (i = 1; i < dc_trellis_candidates; i++) {
       if (accumulated_dc_cost[i][num_blocks-1] < accumulated_dc_cost[j][num_blocks-1])
@@ -1795,6 +1856,17 @@ _jinit_forward_dct(j_compress_ptr cinfo)
     fdct->workspace = (DCTELEM *)
       (*cinfo->mem->alloc_small) ((j_common_ptr)cinfo, JPOOL_IMAGE,
                                   sizeof(DCTELEM) * DCTSIZE2);
+
+  fdct->trellis_workspace = NULL;
+#ifdef USE_TRELLIS_SIMD
+  /* The work area would take memory from the coefficient arrays if there is a
+   * limit.  The C code needs less.
+   */
+  if (cinfo->master->trellis_quant && !cinfo->arith_code &&
+      !cinfo->master->trellis_eob_opt && cinfo->mem->max_memory_to_use <= 0 &&
+      jsimd_can_quantize_trellis())
+    fdct->trellis_workspace = jsimd_init_quantize_trellis(cinfo);
+#endif
 
   /* Mark divisor tables unallocated */
   for (i = 0; i < NUM_QUANT_TBLS; i++) {
