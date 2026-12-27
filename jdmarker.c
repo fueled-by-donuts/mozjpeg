@@ -808,11 +808,16 @@ save_marker(j_decompress_ptr cinfo)
     marker->bytes_read = bytes_read;
     /* If there's not at least one byte in buffer, suspend */
     MAKE_BYTE_AVAIL(cinfo, return FALSE);
-    /* Copy bytes with reasonable rapidity */
-    while (bytes_read < data_length && bytes_in_buffer > 0) {
-      *data++ = *next_input_byte++;
-      bytes_in_buffer--;
-      bytes_read++;
+    /* Copy as many of the remaining bytes as the buffer holds */
+    {
+      unsigned int count = data_length - bytes_read;
+      if (count > bytes_in_buffer)
+        count = (unsigned int)bytes_in_buffer;
+      memcpy(data, next_input_byte, count);
+      data += count;
+      next_input_byte += count;
+      bytes_in_buffer -= count;
+      bytes_read += count;
     }
   }
 
