@@ -291,6 +291,7 @@ jinit_lhuff_decoder(j_decompress_ptr cinfo)
   cinfo->entropy = (struct jpeg_entropy_decoder *)entropy;
   entropy->pub.start_pass = start_pass_lhuff_decoder;
   entropy->pub.decode_mcus = decode_mcus;
+  entropy->pub.decode_blocks = NULL;
   entropy->pub.process_restart = process_restart;
 
   /* Mark tables unallocated */

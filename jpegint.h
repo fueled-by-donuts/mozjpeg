@@ -416,6 +416,12 @@ struct jpeg_entropy_decoder {
 
   /* Lossy mode */
   boolean (*decode_mcu) (j_decompress_ptr cinfo, JBLOCKROW *MCU_data);
+  /* If not NULL, may be called instead of decode_mcu for successive blocks of
+   * a scan with one component.  Returns the number of blocks that it decoded.
+   * If that is less than num_blocks, decode_mcu must be called for the next.
+   */
+  JDIMENSION (*decode_blocks) (j_decompress_ptr cinfo, JBLOCKROW blocks,
+                               JDIMENSION num_blocks);
   /* Lossless mode */
   JDIMENSION (*decode_mcus) (j_decompress_ptr cinfo, JDIFFIMAGE diff_buf,
                              JDIMENSION MCU_row_num, JDIMENSION MCU_col_num,

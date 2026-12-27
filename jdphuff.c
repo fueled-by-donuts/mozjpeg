@@ -59,6 +59,11 @@ typedef struct {
   d_derived_tbl *derived_tbls[NUM_HUFF_TBLS];
 
   d_derived_tbl *ac_derived_tbl; /* active table during an AC scan */
+
+#if BIT_BUF_SIZE == 64
+  /* Table that decodes two symbols at once in an initial AC scan */
+  d_multi_tbl *multi_tbl;
+#endif
 } phuff_entropy_decoder;
 
 typedef phuff_entropy_decoder *phuff_entropy_ptr;
@@ -72,6 +77,40 @@ METHODDEF(boolean) decode_mcu_DC_refine(j_decompress_ptr cinfo,
                                         JBLOCKROW *MCU_data);
 METHODDEF(boolean) decode_mcu_AC_refine(j_decompress_ptr cinfo,
                                         JBLOCKROW *MCU_data);
+#if BIT_BUF_SIZE == 64
+METHODDEF(JDIMENSION) decode_blocks_AC_first(j_decompress_ptr cinfo,
+                                             JBLOCKROW blocks,
+                                             JDIMENSION num_blocks);
+
+
+/*
+ * Set up decoding of many blocks at once, if this is an initial AC scan
+ * with enough blocks to make up for the time that it takes to build the table.
+ */
+
+#define MULTI_MIN_BLOCKS  2000
+
+LOCAL(void)
+prepare_decode_blocks(j_decompress_ptr cinfo)
+{
+  phuff_entropy_ptr entropy = (phuff_entropy_ptr)cinfo->entropy;
+  unsigned int singletbl[1 << MULTI_LOOKAHEAD];
+
+  entropy->pub.decode_blocks = NULL;
+  if (cinfo->Ss == 0 || cinfo->Ah != 0 || cinfo->restart_interval != 0 ||
+      (size_t)cinfo->MCUs_per_row * cinfo->MCU_rows_in_scan < MULTI_MIN_BLOCKS)
+    return;
+
+  if (entropy->multi_tbl == NULL)
+    entropy->multi_tbl = (d_multi_tbl *)
+      (*cinfo->mem->alloc_large) ((j_common_ptr)cinfo, JPOOL_IMAGE,
+                                  sizeof(d_multi_tbl));
+  jpeg_make_d_single_tbl(entropy->ac_derived_tbl, singletbl);
+  jpeg_make_d_multi_tbl(singletbl, FALSE, singletbl, cinfo->Al,
+                        *entropy->multi_tbl);
+  entropy->pub.decode_blocks = decode_blocks_AC_first;
+}
+#endif /* BIT_BUF_SIZE == 64 */
 
 
 /*
@@ -188,6 +227,10 @@ start_pass_phuff_decoder(j_decompress_ptr cinfo)
 
   /* Initialize restart counter */
   entropy->restarts_to_go = cinfo->restart_interval;
+
+#if BIT_BUF_SIZE == 64
+  prepare_decode_blocks(cinfo);
+#endif
 }
 
 
@@ -645,6 +688,105 @@ undoit:
 }
 
 
+#if BIT_BUF_SIZE == 64
+
+/*
+ * Decoding of many blocks at once.
+ *
+ * This function decodes the same as decode_mcu_AC_first(), but only clean data
+ * (see jdhuff.h).  It stops at the first block that has anything else in it.
+ */
+
+/*
+ * Blocks of an AC initial scan
+ */
+
+METHODDEF(JDIMENSION)
+decode_blocks_AC_first(j_decompress_ptr cinfo, JBLOCKROW blocks,
+                       JDIMENSION num_blocks)
+{
+  phuff_entropy_ptr entropy = (phuff_entropy_ptr)cinfo->entropy;
+  const bit_buf_type *multitbl = *entropy->multi_tbl;
+  d_derived_tbl *tbl = entropy->ac_derived_tbl;
+  int Se = cinfo->Se, Al = cinfo->Al;
+  int s, k, r, l, num_bits;
+  unsigned int EOBRUN = entropy->saved.EOBRUN;
+  JDIMENSION blkn = 0;
+  JCOEFPTR block;
+  const JOCTET *next_byte;
+  bit_buf_type bits, entry;
+
+  if (entropy->pub.insufficient_data || cinfo->unread_marker != 0)
+    return 0;
+
+  CLEAN_LOAD_STATE(cinfo, entropy->bitstate)
+
+  for (;;) {
+    /* Skip the blocks of an EOB run */
+    if (EOBRUN > 0) {
+      JDIMENSION run = MIN(EOBRUN, num_blocks - blkn);
+
+      EOBRUN -= run;
+      blkn += run;
+    }
+    /* This is the state in which we return if we can't decode a block. */
+    CLEAN_SAVE_STATE(cinfo, entropy->bitstate)
+    entropy->saved.EOBRUN = EOBRUN;
+    if (blkn == num_blocks ||
+        cinfo->src->bytes_in_buffer < CLEAN_MAX_BYTES(1))
+      return blkn;
+
+    block = blocks[blkn];
+    k = cinfo->Ss;
+    do {
+      /* decode_mcu_AC_first() refills the bit buffer if there are less than 8
+       * bits left after the first symbol.
+       */
+      if (num_bits >= MULTI_LOOKAHEAD + HUFF_LOOKAHEAD) {
+        entry = multitbl[bits >> (BIT_BUF_SIZE - MULTI_LOOKAHEAD)];
+        r = k + MULTI_POS1(entry);
+        if (r < Se) {           /* there may be a second symbol */
+          bits <<= entry & 63;
+          num_bits -= (int)entry & 63;
+          if (entry & (MULTI_EOB << 8)) {
+            if (MULTI_POS2(entry))
+              block[jpeg_natural_order[r]] = MULTI_VAL1(entry);
+            break;
+          }
+          block[jpeg_natural_order[r]] = MULTI_VAL1(entry);
+          block[jpeg_natural_order[k + MULTI_POS2(entry)]] = MULTI_VAL2(entry);
+          k += MULTI_COVERED(entry);
+          continue;
+        }
+      }
+
+      CLEAN_HUFF_DECODE(s, l, tbl, return blkn)
+      r = s >> 4;
+      s &= 15;
+      if (s) {
+        k += r;
+        CLEAN_CHECK_BIT_BUFFER(s, return blkn)
+        r = (int)CLEAN_PEEK_BITS(s);
+        CLEAN_DROP_BITS(s)
+        s = HUFF_EXTEND(r, s);
+        block[jpeg_natural_order[k]] = (JCOEF)LEFT_SHIFT(s, Al);
+        k++;
+      } else if (r == 15) {
+        k += 16;
+      } else {
+        CLEAN_CHECK_BIT_BUFFER(r, return blkn)
+        EOBRUN = (1 << r) - 1 + (int)CLEAN_PEEK_BITS(r);
+        CLEAN_DROP_BITS(r)
+        break;
+      }
+    } while (k <= Se);
+    blkn++;
+  }
+}
+
+#endif /* BIT_BUF_SIZE == 64 */
+
+
 /*
  * Module initialization routine for progressive Huffman entropy decoding.
  */
@@ -661,6 +803,10 @@ jinit_phuff_decoder(j_decompress_ptr cinfo)
                                 sizeof(phuff_entropy_decoder));
   cinfo->entropy = (struct jpeg_entropy_decoder *)entropy;
   entropy->pub.start_pass = start_pass_phuff_decoder;
+  entropy->pub.decode_blocks = NULL;
+#if BIT_BUF_SIZE == 64
+  entropy->multi_tbl = NULL;
+#endif
 
   /* Mark derived tables unallocated */
   for (i = 0; i < NUM_HUFF_TBLS; i++) {

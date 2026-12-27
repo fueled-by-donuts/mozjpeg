@@ -218,6 +218,16 @@ consume_data(j_decompress_ptr cinfo)
        yoffset++) {
     for (MCU_col_num = coef->MCU_ctr; MCU_col_num < cinfo->MCUs_per_row;
          MCU_col_num++) {
+      if (cinfo->entropy->decode_blocks) {
+        /* Fetch as many blocks as possible at once. */
+        if (!cinfo->entropy->insufficient_data)
+          cinfo->master->last_good_iMCU_row = cinfo->input_iMCU_row;
+        MCU_col_num += (*cinfo->entropy->decode_blocks)
+          (cinfo, buffer[0][yoffset] + MCU_col_num,
+           cinfo->MCUs_per_row - MCU_col_num);
+        if (MCU_col_num == cinfo->MCUs_per_row)
+          break;
+      }
       /* Construct list of pointers to DCT blocks belonging to this MCU */
       blkn = 0;                 /* index of current DCT block within MCU */
       for (ci = 0; ci < cinfo->comps_in_scan; ci++) {
