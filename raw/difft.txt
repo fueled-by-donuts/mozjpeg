@@ -1,0 +1,2 @@
+ok seed 1: 437090 calls, 20000001 blocks, 15.5 nonzero/block; simd returned: 0 124828, 1 45671 (+63480 without DC), 2 75713
+ok seed 2: 437549 calls, 20000030 blocks, 15.4 nonzero/block; simd returned: 0 0, 1 0 (+0 without DC), 2 0

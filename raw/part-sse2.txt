@@ -1,0 +1,1 @@
+img/aldrin-1600.ppm 75 4: function 827.62 -> 809.28, 1.02x (rounds 0.97-1.42); whole write in ms 133.38 -> 132.02, 1.01x (rounds 0.94-1.38); same bytes

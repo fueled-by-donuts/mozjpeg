@@ -1,0 +1,6 @@
+old: 216/285 Test #143: jpegtran-shared-420-islow-ari-cmp ...................***Failed    0.00 sec
+old: 99% tests passed, 1 tests failed out of 285
+old: 	143 - jpegtran-shared-420-islow-ari-cmp (Failed)
+new: 221/291 Test #149: jpegtran-shared-420-islow-ari-cmp ...................***Failed    0.00 sec
+new: 99% tests passed, 1 tests failed out of 291
+new: 	149 - jpegtran-shared-420-islow-ari-cmp (Failed)

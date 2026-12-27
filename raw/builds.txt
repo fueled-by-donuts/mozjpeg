@@ -1,0 +1,41 @@
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -march=nehalem -O3 -fPIC : 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O2 : 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O0 : 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O2 -funsigned-char : 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O2 -DALIGN_SIZE=16 : 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O2 -DALIGN_SIZE=8 : 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O2 -DWITH_SIMD=0: 3000 files, 0 differ, built in: no
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O3 -march=haswell : 3000 files, 0 differ, built in: no
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O3 -march=haswell -mno-fma : 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -Ofast : 3000 files, 0 differ, built in: no
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O3 -funsafe-math-optimizations -fno-associative-math -fno-reciprocal-math : 3000 files, 0 differ, built in: no
+Debian clang version 14.0.6 -O3 : 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O3 -march=x86-64-v3 : 3000 files, 0 differ, built in: no
+Debian clang version 14.0.6 -O3 -funsafe-math-optimizations : 3000 files, 0 differ, built in: no
+Debian clang version 14.0.6 -O3 -ffast-math -fno-finite-math-only : 3000 files, 0 differ, built in: no
+Debian clang version 14.0.6 -O3 -ffast-math -fno-associative-math : 3000 files, 0 differ, built in: no
+Debian clang version 14.0.6 -O1 -DCMAKE_TOOLCHAIN_FILE=hidden-unsafe-math-optimizations.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O2 -DCMAKE_TOOLCHAIN_FILE=hidden-unsafe-math-optimizations.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O3 -DCMAKE_TOOLCHAIN_FILE=hidden-unsafe-math-optimizations.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O1 -DCMAKE_TOOLCHAIN_FILE=hidden-reciprocal-math.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O2 -DCMAKE_TOOLCHAIN_FILE=hidden-reciprocal-math.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O3 -DCMAKE_TOOLCHAIN_FILE=hidden-reciprocal-math.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O2 -DCMAKE_TOOLCHAIN_FILE=hidden-width8.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O3 -DCMAKE_TOOLCHAIN_FILE=hidden-width8.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O2 -DCMAKE_TOOLCHAIN_FILE=hidden-width4.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O3 -DCMAKE_TOOLCHAIN_FILE=hidden-width4.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O2 -DCMAKE_TOOLCHAIN_FILE=hidden-reassociate.cmake: 3000 files, 0 differ, built in: yes
+Debian clang version 14.0.6 -O3 -DCMAKE_TOOLCHAIN_FILE=hidden-reassociate.cmake: 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O2 -DCMAKE_TOOLCHAIN_FILE=hidden-part.cmake: 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O3 -DCMAKE_TOOLCHAIN_FILE=hidden-part.cmake: 3000 files, 0 differ, built in: yes
+gcc (Debian 12.2.0-14+deb12u1) 12.2.0 -O2 -DMAX_ALLOC_CHUNK=65024 : 3000 files, 0 differ, built in: yes
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O2 -funsigned-char : 3000 files, 0 differ, built in: yes
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O3 -funsafe-math-optimizations : 3000 files, 0 differ, built in: no
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O3 -fassociative-math -fno-signed-zeros -fno-trapping-math : 3000 files, 0 differ, built in: no
+gcc-4.8 (Debian 4.8.4-1) 4.8.4 -O2 : 3000 files, 0 differ, built in: no
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O1 -DCMAKE_TOOLCHAIN_FILE=hidden-unsafe-math-optimizations.cmake: 3000 files, 0 differ, built in: yes
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O2 -DCMAKE_TOOLCHAIN_FILE=hidden-unsafe-math-optimizations.cmake: 3000 files, 0 differ, built in: yes
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O3 -DCMAKE_TOOLCHAIN_FILE=hidden-unsafe-math-optimizations.cmake: 3000 files, 0 differ, built in: yes
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O1 -DCMAKE_TOOLCHAIN_FILE=hidden-reciprocal-math.cmake: 3000 files, 0 differ, built in: yes
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O2 -DCMAKE_TOOLCHAIN_FILE=hidden-reciprocal-math.cmake: 3000 files, 0 differ, built in: yes
+gcc-11 (Debian 11.3.0-12) 11.3.0 -O3 -DCMAKE_TOOLCHAIN_FILE=hidden-reciprocal-math.cmake: 3000 files, 0 differ, built in: yes
