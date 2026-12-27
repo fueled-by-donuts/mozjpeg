@@ -120,6 +120,162 @@ typedef struct {                /* Bitreading working state within an MCU */
   j_decompress_ptr cinfo;       /* back link to decompress master record */
 } bitread_working_state;
 
+#if BIT_BUF_SIZE == 64
+
+/*
+ * Tables that decode up to two symbols at once, including the values that
+ * follow the codes.  They are indexed by the next MULTI_LOOKAHEAD bits of the
+ * input data stream.  Each entry contains, starting with the lowest bits:
+ *    8 bits: number of bits used
+ *    8 bits: number of coefficients covered, including zeroes, or a flag
+ *    8 bits: number of zeroes before the first value
+ *    8 bits: number of coefficients before the second value
+ *   16 bits: first value
+ *   16 bits: second value
+ * If there is only one value, then the second is a copy of the first.
+ */
+
+#define MULTI_LOOKAHEAD  11     /* # of bits of lookahead */
+
+#define MULTI_NONE  0x40        /* not in the table: decode one symbol */
+                                /* (the first position is also set to this) */
+#define MULTI_EOB   0x80        /* the last symbol is EOB: there are 0 or 1 */
+                                /* values (MULTI_POS2), and the second value */
+                                /* is the length of the EOB code */
+
+#define MULTI_COVERED(entry)  ((int)((entry) >> 8) & 0xFF)
+#define MULTI_POS1(entry)     ((int)((entry) >> 16) & 0xFF)
+#define MULTI_POS2(entry)     ((int)((entry) >> 24) & 0xFF)
+#define MULTI_VAL1(entry)     ((JCOEF)((entry) >> 32))
+#define MULTI_VAL2(entry)     ((JCOEF)((entry) >> 48))
+#define MULTI_EOB_BITS(entry)  ((int)((entry) >> 48))
+
+typedef bit_buf_type d_multi_tbl[1 << MULTI_LOOKAHEAD];
+
+/* Build a table that decodes one symbol at once: 8 bits for the number of bits
+ * used, or 0 if the symbol and its value don't fit; 8 bits for the symbol; and
+ * 16 bits for the value.
+ */
+EXTERN(void) jpeg_make_d_single_tbl(d_derived_tbl *dtbl,
+                                    unsigned int *singletbl);
+
+/* Combine two of these into a d_multi_tbl.  The first may be for DC symbols.
+ * Values are shifted left by Al.
+ */
+EXTERN(void) jpeg_make_d_multi_tbl(const unsigned int *firsttbl, boolean isDC,
+                                   const unsigned int *actbl, int Al,
+                                   bit_buf_type *multitbl);
+
+/* Fetch the next 8 bytes without removing them from the source buffer. */
+#define PEEK_8_BYTES(ptr) \
+  (((bit_buf_type)(ptr)[0] << 56) | ((bit_buf_type)(ptr)[1] << 48) | \
+   ((bit_buf_type)(ptr)[2] << 40) | ((bit_buf_type)(ptr)[3] << 32) | \
+   ((bit_buf_type)(ptr)[4] << 24) | ((bit_buf_type)(ptr)[5] << 16) | \
+   ((bit_buf_type)(ptr)[6] <<  8) |  (bit_buf_type)(ptr)[7])
+
+/* Is any of 8 bytes 0xFF? */
+#define HAS_FF(bytes) \
+  (((~(bytes) - (~(bit_buf_type)0 / 0xFF)) & (bytes) & \
+    (~(bit_buf_type)0 / 0xFF * 0x80)) != 0)
+
+/*
+ * Bit fetching for functions that decode only clean data, that is, data that
+ * is in the source buffer and has no marker or error in it.  When they
+ * encounter anything else, these functions have to return to the state at the
+ * beginning of the MCU and leave it to the functions that use the macros below
+ * to emit a warning, call fill_input_buffer(), etc.
+ *
+ * The bit buffer is left-justified here: the next bit of the input data stream
+ * is the highest one of "bits", and "num_bits" of them are valid.  Lower bits
+ * are either 0 or the same as those that follow in the source buffer.
+ *
+ * The bit buffer is refilled exactly when the macros below would do it, so the
+ * source buffer is in the same state after an MCU, whatever has decoded it.
+ */
+
+typedef struct {
+  const JOCTET *next_byte;      /* => next byte to read from source */
+  bit_buf_type bits;
+  int num_bits;
+} clean_bitread_state;
+
+#define CLEAN_LOAD_STATE(cinfop, permstate) { \
+  next_byte = cinfop->src->next_input_byte; \
+  num_bits = permstate.bits_left; \
+  bits = num_bits ? permstate.get_buffer << (BIT_BUF_SIZE - num_bits) : 0; \
+}
+
+#define CLEAN_SAVE_STATE(cinfop, permstate) { \
+  cinfop->src->bytes_in_buffer -= next_byte - cinfop->src->next_input_byte; \
+  cinfop->src->next_input_byte = next_byte; \
+  permstate.get_buffer = CLEAN_PEEK_BITS(num_bits); \
+  permstate.bits_left = num_bits; \
+}
+
+/* The next nbits bits, which may be 0 to 63 */
+#define CLEAN_PEEK_BITS(nbits)  ((bits >> 1) >> (BIT_BUF_SIZE - 1 - (nbits)))
+
+#define CLEAN_DROP_BITS(nbits) { \
+  bits <<= nbits; \
+  num_bits -= nbits; \
+}
+
+/* If there are less than nbits bits, then fetch as many bytes as
+ * jpeg_fill_bit_buffer() would.  This may read 8 bytes from the source buffer
+ * even if it needs less.
+ */
+#define CLEAN_CHECK_BIT_BUFFER(nbits, failaction) { \
+  if (num_bits < (nbits)) { \
+    bit_buf_type next_bytes = PEEK_8_BYTES(next_byte); \
+    if (!HAS_FF(next_bytes)) { \
+      bits |= next_bytes >> num_bits; \
+      next_byte += (BIT_BUF_SIZE - num_bits) >> 3; \
+      num_bits += (BIT_BUF_SIZE - num_bits) & ~7; \
+    } else { \
+      clean_bitread_state state; \
+      state.next_byte = next_byte; \
+      state.bits = bits;  state.num_bits = num_bits; \
+      if (!jpeg_fill_clean_bit_buffer(&state)) \
+        { failaction; } \
+      next_byte = state.next_byte; \
+      bits = state.bits;  num_bits = state.num_bits; \
+    } \
+  } \
+}
+
+/* The part of CLEAN_CHECK_BIT_BUFFER() that deals with 0xFF bytes.
+ * Returns FALSE if one of the bytes that are needed belongs to a marker.
+ */
+EXTERN(boolean) jpeg_fill_clean_bit_buffer(clean_bitread_state *state);
+
+/* Equivalent of HUFF_DECODE().  If HUFF_DECODE() would have to refill the bit
+ * buffer in the middle of a code, then this is treated as failure as well.
+ */
+#define CLEAN_HUFF_DECODE(result, nbits, htbl, failaction) { \
+  CLEAN_CHECK_BIT_BUFFER(HUFF_LOOKAHEAD, failaction) \
+  result = htbl->lookup[bits >> (BIT_BUF_SIZE - HUFF_LOOKAHEAD)]; \
+  nbits = result >> HUFF_LOOKAHEAD; \
+  result &= (1 << HUFF_LOOKAHEAD) - 1; \
+  if (nbits > HUFF_LOOKAHEAD) { \
+    while ((result = (int)CLEAN_PEEK_BITS(nbits)) > htbl->maxcode[nbits]) \
+      nbits++; \
+    if (nbits > 16 || nbits > num_bits) \
+      { failaction; } \
+    result = htbl->pub->huffval[(int)(result + htbl->valoffset[nbits])]; \
+  } \
+  CLEAN_DROP_BITS(nbits) \
+}
+
+/* Upper limit for the number of bytes that are read while decoding num_blocks
+ * blocks: up to 64 symbols of 31 bits per block, all bytes stuffed, plus 8
+ * stuffed bytes in the bit buffer, plus the 8 bytes that
+ * CLEAN_CHECK_BIT_BUFFER() looks at
+ */
+#define CLEAN_MAX_BYTES(num_blocks)  ((size_t)(num_blocks) * 496 + 16 + 8)
+
+#endif /* BIT_BUF_SIZE == 64 */
+
+
 /* Macros to declare and load/save bitread local variables. */
 #define BITREAD_STATE_VARS \
   register bit_buf_type get_buffer; \
