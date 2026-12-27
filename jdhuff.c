@@ -66,9 +66,87 @@ typedef struct {
   /* Whether we care about the DC and AC coefficient values for each block */
   boolean dc_needed[D_MAX_BLOCKS_IN_MCU];
   boolean ac_needed[D_MAX_BLOCKS_IN_MCU];
+
+#if BIT_BUF_SIZE == 64
+  /* Tables that decode two symbols at once, used by decode_mcu_multi(): for
+   * each block within an MCU, one for the DC coefficient and the first AC
+   * symbol and one for the other AC symbols
+   */
+  d_multi_tbl *multi_tbls[MAX_COMPS_IN_SCAN];
+  const bit_buf_type *dc_multi_tbls[D_MAX_BLOCKS_IN_MCU];
+  const bit_buf_type *ac_multi_tbls[D_MAX_BLOCKS_IN_MCU];
+#endif
 } huff_entropy_decoder;
 
 typedef huff_entropy_decoder *huff_entropy_ptr;
+
+/* Forward declarations */
+METHODDEF(boolean) decode_mcu(j_decompress_ptr cinfo, JBLOCKROW *MCU_data);
+#if BIT_BUF_SIZE == 64
+METHODDEF(boolean) decode_mcu_multi(j_decompress_ptr cinfo,
+                                    JBLOCKROW *MCU_data);
+#endif
+
+
+#if BIT_BUF_SIZE == 64
+
+/*
+ * Prepare the tables that decode two symbols at once, if they are likely to
+ * save more time than it takes to build them.  That is the case if there are
+ * at least 15000 bytes of compressed data.  We don't know how much data there
+ * is, but we know the number of blocks and what is in the source buffer.
+ */
+
+#define MULTI_MIN_BLOCKS  10000
+
+LOCAL(void)
+prepare_multi_tbls(j_decompress_ptr cinfo)
+{
+  huff_entropy_ptr entropy = (huff_entropy_ptr)cinfo->entropy;
+  size_t num_blocks;
+  int ci, prev, blkn;
+  jpeg_component_info *compptr, *prevptr;
+  d_multi_tbl *tbls[MAX_COMPS_IN_SCAN];
+  unsigned int dc[1 << MULTI_LOOKAHEAD], ac[1 << MULTI_LOOKAHEAD];
+
+  num_blocks = (size_t)cinfo->MCUs_per_row * cinfo->MCU_rows_in_scan *
+               cinfo->blocks_in_MCU;
+  if (cinfo->restart_interval || num_blocks < MULTI_MIN_BLOCKS / 5 ||
+      (num_blocks < MULTI_MIN_BLOCKS && cinfo->src->bytes_in_buffer < 15000))
+    return;
+
+  for (ci = 0; ci < cinfo->comps_in_scan; ci++) {
+    compptr = cinfo->cur_comp_info[ci];
+    /* Components often have the same tables. */
+    for (prev = 0; prev < ci; prev++) {
+      prevptr = cinfo->cur_comp_info[prev];
+      if (prevptr->dc_tbl_no == compptr->dc_tbl_no &&
+          prevptr->ac_tbl_no == compptr->ac_tbl_no)
+        break;
+    }
+    if (prev == ci) {
+      if (entropy->multi_tbls[ci] == NULL)
+        entropy->multi_tbls[ci] = (d_multi_tbl *)
+          (*cinfo->mem->alloc_large) ((j_common_ptr)cinfo, JPOOL_IMAGE,
+                                      2 * sizeof(d_multi_tbl));
+      jpeg_make_d_single_tbl(entropy->dc_derived_tbls[compptr->dc_tbl_no], dc);
+      jpeg_make_d_single_tbl(entropy->ac_derived_tbls[compptr->ac_tbl_no], ac);
+      jpeg_make_d_multi_tbl(dc, TRUE, ac, 0, entropy->multi_tbls[ci][0]);
+      jpeg_make_d_multi_tbl(ac, FALSE, ac, 0, entropy->multi_tbls[ci][1]);
+      tbls[ci] = entropy->multi_tbls[ci];
+    } else
+      tbls[ci] = tbls[prev];
+  }
+
+  for (blkn = 0; blkn < cinfo->blocks_in_MCU; blkn++) {
+    ci = cinfo->MCU_membership[blkn];
+    entropy->dc_multi_tbls[blkn] = tbls[ci][0];
+    entropy->ac_multi_tbls[blkn] = tbls[ci][1];
+  }
+  entropy->pub.decode_mcu = decode_mcu_multi;
+}
+
+#endif /* BIT_BUF_SIZE == 64 */
 
 
 /*
@@ -121,6 +199,11 @@ start_pass_huff_decoder(j_decompress_ptr cinfo)
       entropy->dc_needed[blkn] = entropy->ac_needed[blkn] = FALSE;
     }
   }
+
+  entropy->pub.decode_mcu = decode_mcu;
+#if BIT_BUF_SIZE == 64
+  prepare_multi_tbls(cinfo);
+#endif
 
   /* Initialize bitread state variables */
   entropy->bitstate.bits_left = 0;
@@ -259,6 +342,125 @@ jpeg_make_d_derived_tbl(j_decompress_ptr cinfo, boolean isDC, int tblno,
     }
   }
 }
+
+
+/*
+ * Figure F.12: extend sign bit.
+ * On some machines, a shift and add will be faster than a table lookup.
+ */
+
+#define AVOID_TABLES
+#ifdef AVOID_TABLES
+
+#define NEG_1  ((unsigned int)-1)
+#define HUFF_EXTEND(x, s) \
+  ((x) + ((((x) - (1 << ((s) - 1))) >> 31) & (((NEG_1) << (s)) + 1)))
+
+#else
+
+#define HUFF_EXTEND(x, s) \
+  ((x) < extend_test[s] ? (x) + extend_offset[s] : (x))
+
+static const int extend_test[16] = {   /* entry n is 2**(n-1) */
+  0, 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080,
+  0x0100, 0x0200, 0x0400, 0x0800, 0x1000, 0x2000, 0x4000
+};
+
+static const int extend_offset[16] = { /* entry n is (-1 << n) + 1 */
+  0, ((-1) << 1) + 1, ((-1) << 2) + 1, ((-1) << 3) + 1, ((-1) << 4) + 1,
+  ((-1) << 5) + 1, ((-1) << 6) + 1, ((-1) << 7) + 1, ((-1) << 8) + 1,
+  ((-1) << 9) + 1, ((-1) << 10) + 1, ((-1) << 11) + 1, ((-1) << 12) + 1,
+  ((-1) << 13) + 1, ((-1) << 14) + 1, ((-1) << 15) + 1
+};
+
+#endif /* AVOID_TABLES */
+
+
+#if BIT_BUF_SIZE == 64
+
+/*
+ * Compute tables that decode more than one symbol per lookup.  See jdhuff.h.
+ */
+
+GLOBAL(void)
+jpeg_make_d_single_tbl(d_derived_tbl *dtbl, unsigned int *singletbl)
+{
+  JHUFF_TBL *htbl = dtbl->pub;
+  int l, i, p, s, nbits, look, ctr, value;
+
+  /* The codes are in ascending order when they are left-justified. */
+  look = p = 0;
+  for (l = 1; l <= MULTI_LOOKAHEAD; l++) {
+    for (i = 1; i <= (int)htbl->bits[l]; i++, p++) {
+      s = htbl->huffval[p] & 15;
+      nbits = l + s;
+      for (ctr = 0; ctr < (1 << (MULTI_LOOKAHEAD - l)); ctr++, look++) {
+        if (nbits > MULTI_LOOKAHEAD) {
+          singletbl[look] = 0;
+          continue;
+        }
+        value = 0;
+        if (s) {
+          value = (ctr >> (MULTI_LOOKAHEAD - nbits)) & ((1 << s) - 1);
+          value = HUFF_EXTEND(value, s);
+        }
+        singletbl[look] = nbits | (htbl->huffval[p] << 8) |
+                          ((unsigned int)value << 16);
+      }
+    }
+  }
+  /* Longer codes */
+  for (; look < (1 << MULTI_LOOKAHEAD); look++)
+    singletbl[look] = 0;
+}
+
+
+GLOBAL(void)
+jpeg_make_d_multi_tbl(const unsigned int *firsttbl, boolean isDC,
+                      const unsigned int *actbl, int Al,
+                      bit_buf_type *multitbl)
+{
+  int look;
+
+  for (look = 0; look < (1 << MULTI_LOOKAHEAD); look++) {
+    unsigned int first = firsttbl[look], second;
+    int nbits = first & 0xFF, symbol = (first >> 8) & 0xFF;
+    int pos1 = symbol >> 4, pos2 = pos1, covered = pos1 + 1;
+    unsigned int val1 = (first >> 16) << Al, val2 = val1;
+
+    if (nbits == 0 || (!isDC && symbol != 0 && (symbol & 15) == 0)) {
+      /* It doesn't fit, or it is a ZRL or an EOBn. */
+      nbits = pos2 = 0;
+      pos1 = covered = MULTI_NONE;
+    } else if (!isDC && symbol == 0) {
+      covered = MULTI_EOB;
+      val2 = nbits;
+    } else {
+      /* Add the second symbol if all of it is there. */
+      second = actbl[(look << nbits) & ((1 << MULTI_LOOKAHEAD) - 1)];
+      symbol = (second >> 8) & 0xFF;
+      if (second != 0 && nbits + (int)(second & 0xFF) <= MULTI_LOOKAHEAD) {
+        if (symbol == 0) {
+          nbits += second & 0xFF;
+          covered = MULTI_EOB;
+          pos2 = 1;
+          val2 = second & 0xFF;
+        } else if ((symbol & 15) != 0 && covered + (symbol >> 4) < 16) {
+          nbits += second & 0xFF;
+          pos2 = covered + (symbol >> 4);
+          covered = pos2 + 1;
+          val2 = (second >> 16) << Al;
+        }
+      }
+    }
+    multitbl[look] = (bit_buf_type)(nbits | (covered << 8) | (pos1 << 16) |
+                                    (pos2 << 24)) |
+                     ((bit_buf_type)(val1 & 0xFFFF) << 32) |
+                     ((bit_buf_type)(val2 & 0xFFFF) << 48);
+  }
+}
+
+#endif /* BIT_BUF_SIZE == 64 */
 
 
 /*
@@ -469,38 +671,6 @@ jpeg_huff_decode(bitread_working_state *state,
 
   return htbl->pub->huffval[(int)(code + htbl->valoffset[l])];
 }
-
-
-/*
- * Figure F.12: extend sign bit.
- * On some machines, a shift and add will be faster than a table lookup.
- */
-
-#define AVOID_TABLES
-#ifdef AVOID_TABLES
-
-#define NEG_1  ((unsigned int)-1)
-#define HUFF_EXTEND(x, s) \
-  ((x) + ((((x) - (1 << ((s) - 1))) >> 31) & (((NEG_1) << (s)) + 1)))
-
-#else
-
-#define HUFF_EXTEND(x, s) \
-  ((x) < extend_test[s] ? (x) + extend_offset[s] : (x))
-
-static const int extend_test[16] = {   /* entry n is 2**(n-1) */
-  0, 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080,
-  0x0100, 0x0200, 0x0400, 0x0800, 0x1000, 0x2000, 0x4000
-};
-
-static const int extend_offset[16] = { /* entry n is (-1 << n) + 1 */
-  0, ((-1) << 1) + 1, ((-1) << 2) + 1, ((-1) << 3) + 1, ((-1) << 4) + 1,
-  ((-1) << 5) + 1, ((-1) << 6) + 1, ((-1) << 7) + 1, ((-1) << 8) + 1,
-  ((-1) << 9) + 1, ((-1) << 10) + 1, ((-1) << 11) + 1, ((-1) << 12) + 1,
-  ((-1) << 13) + 1, ((-1) << 14) + 1, ((-1) << 15) + 1
-};
-
-#endif /* AVOID_TABLES */
 
 
 /*
@@ -749,6 +919,233 @@ decode_mcu_fast(j_decompress_ptr cinfo, JBLOCKROW *MCU_data)
 }
 
 
+#if BIT_BUF_SIZE == 64
+
+/*
+ * Equivalent of decode_mcu_fast() that decodes up to two symbols at once.
+ * Returns FALSE, like decode_mcu_fast(), if there is a marker.
+ *
+ * The bit buffer is left-justified here (the next bit is the highest) and is
+ * refilled at other times than in decode_mcu_fast().  To make sure that this
+ * doesn't show, we compute at the end how much decode_mcu_fast() would have
+ * fetched and leave the rest in the source buffer.
+ */
+
+typedef struct {
+  const JOCTET *next_byte;      /* => next byte to read */
+  const JOCTET *end;            /* => end of source buffer */
+  bit_buf_type bits;            /* unused bits, left-justified */
+  int num_bits;                 /* # of them */
+  int num_stuffed;              /* # of stuffed zero bytes that were skipped */
+  int num_fake;                 /* # of zero bytes added after a marker */
+} multi_state;
+
+/* Load at least 56 bits, one byte at a time. */
+
+LOCAL(void)
+refill_bytewise(multi_state *state)
+{
+  while (state->num_bits < 56) {
+    const JOCTET *ptr = state->next_byte;
+    int c = 0;
+
+    if (state->num_fake || ptr == state->end ||
+        (*ptr == 0xFF && (ptr + 1 == state->end || ptr[1] != 0))) {
+      state->num_fake++;
+    } else {
+      c = *ptr;
+      if (c == 0xFF) {
+        state->next_byte++;
+        state->num_stuffed++;
+      }
+      state->next_byte++;
+    }
+    state->bits |= (bit_buf_type)c << (56 - state->num_bits);
+    state->num_bits += 8;
+  }
+}
+
+/* Only the low 8 bits of num_bits are valid between refills. */
+
+#define MULTI_REFILL { \
+  num_bits &= 0xFF; \
+  if (next_byte <= last_8_bytes && \
+      (next = PEEK_8_BYTES(next_byte), !HAS_FF(next))) { \
+    bits |= next >> num_bits; \
+    next_byte += (63 - num_bits) >> 3; \
+    num_bits |= 56; \
+  } else { \
+    state.next_byte = next_byte; \
+    state.bits = bits; \
+    state.num_bits = (int)num_bits; \
+    refill_bytewise(&state); \
+    next_byte = state.next_byte; \
+    bits = state.bits; \
+    num_bits = state.num_bits; \
+  } \
+}
+
+#define MULTI_STEP(tbl) { \
+  entry = (tbl)[bits >> (64 - MULTI_LOOKAHEAD)]; \
+  bits <<= entry & 63; \
+  num_bits -= entry; \
+  order = jpeg_natural_order + k; \
+  k += MULTI_COVERED(entry); \
+  if (k > last_k) goto leave; \
+  coef[order[MULTI_POS1(entry)]] = MULTI_VAL1(entry); \
+  coef[order[MULTI_POS2(entry)]] = MULTI_VAL2(entry); \
+}
+
+LOCAL(boolean)
+decode_mcu_fast_multi(j_decompress_ptr cinfo, JBLOCKROW *MCU_data)
+{
+  huff_entropy_ptr entropy = (huff_entropy_ptr)cinfo->entropy;
+  multi_state state;
+  const JOCTET *start = cinfo->src->next_input_byte;
+  const JOCTET *next_byte = start;
+  const JOCTET *last_8_bytes = start + cinfo->src->bytes_in_buffer - 8;
+  bit_buf_type bits, num_bits, next, entry;
+  int bits_left = entropy->bitstate.bits_left;
+  int blkn, ci, k, l, r, s, last_bits = 0, loaded, wanted;
+  /* No table entry covers more than 16 coefficients, so the first symbol of an
+   * entry can't be the last one of a block if we start here or before.
+   */
+  const int last_k = DCTSIZE2 - 1 - 16;
+  const int *order;
+  savable_state saved = entropy->saved;
+  JBLOCK unused;
+
+  state.end = start + cinfo->src->bytes_in_buffer;
+  state.num_stuffed = state.num_fake = 0;
+  num_bits = bits_left;
+  bits = bits_left ? entropy->bitstate.get_buffer << (64 - bits_left) : 0;
+
+  for (blkn = 0; blkn < cinfo->blocks_in_MCU; blkn++) {
+    const bit_buf_type *actbl = entropy->ac_multi_tbls[blkn];
+    JCOEFPTR coef =
+      MCU_data && entropy->ac_needed[blkn] ? *MCU_data[blkn] : unused;
+
+    /* The tables use no more than 11 bits, so there are enough for 5 steps. */
+    k = 0;
+    MULTI_REFILL
+    MULTI_STEP(entropy->dc_multi_tbls[blkn])
+    for (;;) {
+next_symbols:
+      MULTI_STEP(actbl)
+      MULTI_STEP(actbl)
+      MULTI_STEP(actbl)
+      MULTI_STEP(actbl)
+      MULTI_REFILL
+    }
+
+leave:
+    if (entry & (MULTI_EOB << 8)) {
+      /* Store the value before the EOB, if any. */
+      (MULTI_POS2(entry) ? coef : unused)[order[MULTI_POS1(entry)]] =
+        MULTI_VAL1(entry);
+      last_bits = MULTI_EOB_BITS(entry);
+    } else {
+      if (entry & (MULTI_NONE << 8)) {
+        k -= MULTI_NONE;
+      } else {
+        coef[order[MULTI_POS1(entry)]] = MULTI_VAL1(entry);
+        coef[order[MULTI_POS2(entry)]] = MULTI_VAL2(entry);
+      }
+
+      /* Decode one symbol, or the rest of the block if it is almost over. */
+      do {
+        d_derived_tbl *htbl =
+          k ? entropy->ac_cur_tbls[blkn] : entropy->dc_cur_tbls[blkn];
+
+        MULTI_REFILL
+        s = htbl->lookup[bits >> (64 - HUFF_LOOKAHEAD)];
+        l = s >> HUFF_LOOKAHEAD;
+        s &= (1 << HUFF_LOOKAHEAD) - 1;
+        if (l > HUFF_LOOKAHEAD) {
+          while ((s = (int)(bits >> (64 - l))) > htbl->maxcode[l])
+            l++;
+          if (l > 16)
+            s = 0;
+          else
+            s = htbl->pub->huffval[(int)(s + htbl->valoffset[l]) & 0xFF];
+        }
+        bits <<= l;
+        num_bits -= l;
+        last_bits = l;
+
+        r = s >> 4;
+        s &= 15;
+        if (s) {
+          l = (int)(bits >> (64 - s));
+          bits <<= s;
+          num_bits -= s;
+          last_bits = s;
+          coef[jpeg_natural_order[k + r]] = (JCOEF)HUFF_EXTEND(l, s);
+          k += r + 1;
+        } else if (k == 0) {
+          coef[0] = 0;
+          k = 1;
+        } else if (r == 15) {
+          k += 16;
+        } else
+          break;
+        if (k <= last_k) {
+          MULTI_REFILL
+          goto next_symbols;
+        }
+      } while (k < DCTSIZE2);
+    }
+
+    if (entropy->dc_needed[blkn]) {
+      /* Refer to the comment in decode_mcu_slow() regarding overflow. */
+      ci = cinfo->MCU_membership[blkn];
+      saved.last_dc_val[ci] =
+        (int)((unsigned int)saved.last_dc_val[ci] + (unsigned int)coef[0]);
+      if (MCU_data)
+        (*MCU_data[blkn])[0] = (JCOEF)saved.last_dc_val[ci];
+    }
+  }
+
+  /* decode_mcu_fast() fetches 6 bytes whenever it is about to decode a symbol
+   * or a value and there are 16 bits or less.  Compute how many it would have
+   * fetched up to the last symbol or value, and return to that state.
+   */
+  num_bits &= 0xFF;
+  loaded = (int)(next_byte - start) - state.num_stuffed;
+  bits_left = (int)num_bits - (loaded + state.num_fake) * 8;
+  wanted = bits_left + last_bits > 16 ? 0 :
+           ((16 - bits_left - last_bits) / 48 + 1) * 6;
+  bits_left += wanted * 8;
+
+  if (wanted > loaded) {
+    state.next_byte = next_byte;
+    state.bits = bits;
+    state.num_bits = (int)num_bits;
+    refill_bytewise(&state);
+    next_byte = state.next_byte;
+    bits = state.bits;
+    loaded = (int)(next_byte - start) - state.num_stuffed;
+    /* If there is a marker in these bytes, then it is up to decode_mcu(). */
+    if (wanted > loaded)
+      return FALSE;
+  }
+  for (; loaded > wanted; loaded--) {
+    next_byte--;
+    if (*next_byte == 0 && next_byte > start && next_byte[-1] == 0xFF)
+      next_byte--;
+  }
+
+  entropy->bitstate.get_buffer = (bits >> 1) >> (63 - bits_left);
+  entropy->bitstate.bits_left = bits_left;
+  entropy->saved = saved;
+  cinfo->src->next_input_byte = next_byte;
+  cinfo->src->bytes_in_buffer -= next_byte - start;
+  return TRUE;
+}
+
+#endif /* BIT_BUF_SIZE == 64 */
+
+
 /*
  * Decode and return one MCU's worth of Huffman-compressed coefficients.
  * The coefficients are reordered from zigzag order into natural array order,
@@ -806,6 +1203,29 @@ use_slow:
 }
 
 
+#if BIT_BUF_SIZE == 64
+
+/*
+ * The same, used if there are tables that decode two symbols at once.
+ */
+
+METHODDEF(boolean)
+decode_mcu_multi(j_decompress_ptr cinfo, JBLOCKROW *MCU_data)
+{
+  huff_entropy_ptr entropy = (huff_entropy_ptr)cinfo->entropy;
+
+  /* There are no restart markers if we get here. */
+  if (!entropy->pub.insufficient_data && cinfo->unread_marker == 0 &&
+      cinfo->src->bytes_in_buffer >= BUFSIZE * (size_t)cinfo->blocks_in_MCU &&
+      decode_mcu_fast_multi(cinfo, MCU_data))
+    return TRUE;
+
+  return decode_mcu(cinfo, MCU_data);
+}
+
+#endif /* BIT_BUF_SIZE == 64 */
+
+
 /*
  * Module initialization routine for Huffman entropy decoding.
  */
@@ -833,4 +1253,8 @@ jinit_huff_decoder(j_decompress_ptr cinfo)
   for (i = 0; i < NUM_HUFF_TBLS; i++) {
     entropy->dc_derived_tbls[i] = entropy->ac_derived_tbls[i] = NULL;
   }
+#if BIT_BUF_SIZE == 64
+  for (i = 0; i < MAX_COMPS_IN_SCAN; i++)
+    entropy->multi_tbls[i] = NULL;
+#endif
 }

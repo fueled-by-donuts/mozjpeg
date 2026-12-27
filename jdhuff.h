@@ -120,6 +120,67 @@ typedef struct {                /* Bitreading working state within an MCU */
   j_decompress_ptr cinfo;       /* back link to decompress master record */
 } bitread_working_state;
 
+#if BIT_BUF_SIZE == 64
+
+/*
+ * Tables that decode up to two symbols at once, including the values that
+ * follow the codes.  They are indexed by the next MULTI_LOOKAHEAD bits of the
+ * input data stream.  Each entry contains, starting with the lowest bits:
+ *    8 bits: number of bits used
+ *    8 bits: number of coefficients covered, including zeroes, or a flag
+ *    8 bits: number of zeroes before the first value
+ *    8 bits: number of coefficients before the second value
+ *   16 bits: first value
+ *   16 bits: second value
+ * If there is only one value, then the second is a copy of the first.
+ */
+
+#define MULTI_LOOKAHEAD  11     /* # of bits of lookahead */
+
+#define MULTI_NONE  0x40        /* not in the table: decode one symbol */
+                                /* (the first position is also set to this) */
+#define MULTI_EOB   0x80        /* the last symbol is EOB: there are 0 or 1 */
+                                /* values (MULTI_POS2), and the second value */
+                                /* is the length of the EOB code */
+
+#define MULTI_COVERED(entry)  ((int)((entry) >> 8) & 0xFF)
+#define MULTI_POS1(entry)     ((int)((entry) >> 16) & 0xFF)
+#define MULTI_POS2(entry)     ((int)((entry) >> 24) & 0xFF)
+#define MULTI_VAL1(entry)     ((JCOEF)((entry) >> 32))
+#define MULTI_VAL2(entry)     ((JCOEF)((entry) >> 48))
+#define MULTI_EOB_BITS(entry)  ((int)((entry) >> 48))
+
+typedef bit_buf_type d_multi_tbl[1 << MULTI_LOOKAHEAD];
+
+/* Build a table that decodes one symbol at once: 8 bits for the number of bits
+ * used, or 0 if the symbol and its value don't fit; 8 bits for the symbol; and
+ * 16 bits for the value.
+ */
+EXTERN(void) jpeg_make_d_single_tbl(d_derived_tbl *dtbl,
+                                    unsigned int *singletbl);
+
+/* Combine two of these into a d_multi_tbl.  The first may be for DC symbols.
+ * Values are shifted left by Al.
+ */
+EXTERN(void) jpeg_make_d_multi_tbl(const unsigned int *firsttbl, boolean isDC,
+                                   const unsigned int *actbl, int Al,
+                                   bit_buf_type *multitbl);
+
+/* Fetch the next 8 bytes without removing them from the source buffer. */
+#define PEEK_8_BYTES(ptr) \
+  (((bit_buf_type)(ptr)[0] << 56) | ((bit_buf_type)(ptr)[1] << 48) | \
+   ((bit_buf_type)(ptr)[2] << 40) | ((bit_buf_type)(ptr)[3] << 32) | \
+   ((bit_buf_type)(ptr)[4] << 24) | ((bit_buf_type)(ptr)[5] << 16) | \
+   ((bit_buf_type)(ptr)[6] <<  8) |  (bit_buf_type)(ptr)[7])
+
+/* Is any of 8 bytes 0xFF? */
+#define HAS_FF(bytes) \
+  (((~(bytes) - (~(bit_buf_type)0 / 0xFF)) & (bytes) & \
+    (~(bit_buf_type)0 / 0xFF * 0x80)) != 0)
+
+#endif /* BIT_BUF_SIZE == 64 */
+
+
 /* Macros to declare and load/save bitread local variables. */
 #define BITREAD_STATE_VARS \
   register bit_buf_type get_buffer; \
