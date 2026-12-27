@@ -93,8 +93,9 @@ METHODDEF(boolean) decode_mcu_multi(j_decompress_ptr cinfo,
 /*
  * Prepare the tables that decode two symbols at once, if they are likely to
  * save more time than it takes to build them.  That is the case if there are
- * at least 15000 bytes of compressed data.  We don't know how much data there
- * is, but we know the number of blocks and what is in the source buffer.
+ * at least 15000 bytes of compressed data, or 2 to 3 times as many with short
+ * restart intervals.  We don't know how much data there is, but we know the
+ * number of blocks and what is in the source buffer.
  */
 
 #define MULTI_MIN_BLOCKS  10000
@@ -111,9 +112,15 @@ prepare_multi_tbls(j_decompress_ptr cinfo)
 
   num_blocks = (size_t)cinfo->MCUs_per_row * cinfo->MCU_rows_in_scan *
                cinfo->blocks_in_MCU;
-  if (cinfo->restart_interval || num_blocks < MULTI_MIN_BLOCKS / 5 ||
-      (num_blocks < MULTI_MIN_BLOCKS && cinfo->src->bytes_in_buffer < 15000))
-    return;
+  if (cinfo->restart_interval) {
+    /* They aren't used for the last MCU of an interval. */
+    if (cinfo->restart_interval < 4 || num_blocks < MULTI_MIN_BLOCKS)
+      return;
+  } else {
+    if (num_blocks < MULTI_MIN_BLOCKS / 5 ||
+        (num_blocks < MULTI_MIN_BLOCKS && cinfo->src->bytes_in_buffer < 15000))
+      return;
+  }
 
   for (ci = 0; ci < cinfo->comps_in_scan; ci++) {
     compptr = cinfo->cur_comp_info[ci];
@@ -712,6 +719,111 @@ process_restart(j_decompress_ptr cinfo)
 }
 
 
+#if BIT_BUF_SIZE == 64
+
+GLOBAL(boolean)
+jpeg_fill_clean_bit_buffer(clean_bitread_state *state)
+{
+  while (state->num_bits <= BIT_BUF_SIZE - 8) {
+    int c = *state->next_byte++;
+
+    if (c == 0xFF && *state->next_byte++ != 0)
+      return FALSE;
+    state->bits |= (bit_buf_type)c << (BIT_BUF_SIZE - 8 - state->num_bits);
+    state->num_bits += 8;
+  }
+  return TRUE;
+}
+
+
+/*
+ * Equivalent of decode_mcu_slow() for clean data (see jdhuff.h) that decodes
+ * up to two symbols at once.  Returns FALSE if the data isn't clean.
+ */
+
+LOCAL(boolean)
+decode_mcu_slow_multi(j_decompress_ptr cinfo, JBLOCKROW *MCU_data)
+{
+  huff_entropy_ptr entropy = (huff_entropy_ptr)cinfo->entropy;
+  const bit_buf_type *multitbl;
+  d_derived_tbl *tbl;
+  int blkn, ci, s, k, r, l, num_bits;
+  const JOCTET *next_byte;
+  bit_buf_type bits, entry;
+  savable_state state = entropy->saved;
+  JBLOCK unused;
+
+  CLEAN_LOAD_STATE(cinfo, entropy->bitstate)
+
+  for (blkn = 0; blkn < cinfo->blocks_in_MCU; blkn++) {
+    JCOEFPTR coef =
+      MCU_data && entropy->ac_needed[blkn] ? *MCU_data[blkn] : unused;
+
+    multitbl = entropy->dc_multi_tbls[blkn];
+    tbl = entropy->dc_cur_tbls[blkn];
+    k = 0;
+    do {
+      /* decode_mcu_slow() refills the bit buffer if there are less than 8 bits
+       * left after the first symbol.
+       */
+      if (num_bits >= MULTI_LOOKAHEAD + HUFF_LOOKAHEAD) {
+        entry = multitbl[bits >> (BIT_BUF_SIZE - MULTI_LOOKAHEAD)];
+        r = k + MULTI_POS1(entry);
+        if (r < DCTSIZE2 - 1) { /* there may be a second symbol */
+          bits <<= entry & 63;
+          num_bits -= (int)entry & 63;
+          if (entry & (MULTI_EOB << 8)) {
+            if (MULTI_POS2(entry))
+              coef[jpeg_natural_order[r]] = MULTI_VAL1(entry);
+            break;
+          }
+          coef[jpeg_natural_order[r]] = MULTI_VAL1(entry);
+          coef[jpeg_natural_order[k + MULTI_POS2(entry)]] = MULTI_VAL2(entry);
+          k += MULTI_COVERED(entry);
+          multitbl = entropy->ac_multi_tbls[blkn];
+          tbl = entropy->ac_cur_tbls[blkn];
+          continue;
+        }
+      }
+
+      CLEAN_HUFF_DECODE(s, l, tbl, return FALSE)
+      r = s >> 4;
+      s &= 15;
+      if (s) {
+        CLEAN_CHECK_BIT_BUFFER(s, return FALSE)
+        l = (int)CLEAN_PEEK_BITS(s);
+        CLEAN_DROP_BITS(s)
+        coef[jpeg_natural_order[k + r]] = (JCOEF)HUFF_EXTEND(l, s);
+        k += r + 1;
+      } else if (k == 0) {
+        coef[0] = 0;
+        k = 1;
+      } else if (r == 15) {
+        k += 16;
+      } else
+        break;
+      multitbl = entropy->ac_multi_tbls[blkn];
+      tbl = entropy->ac_cur_tbls[blkn];
+    } while (k < DCTSIZE2);
+
+    if (entropy->dc_needed[blkn]) {
+      /* Refer to the comment in decode_mcu_slow() regarding overflow. */
+      ci = cinfo->MCU_membership[blkn];
+      state.last_dc_val[ci] =
+        (int)((unsigned int)state.last_dc_val[ci] + (unsigned int)coef[0]);
+      if (MCU_data)
+        (*MCU_data[blkn])[0] = (JCOEF)state.last_dc_val[ci];
+    }
+  }
+
+  CLEAN_SAVE_STATE(cinfo, entropy->bitstate)
+  entropy->saved = state;
+  return TRUE;
+}
+
+#endif /* BIT_BUF_SIZE == 64 */
+
+
 #if defined(__has_feature)
 #if __has_feature(undefined_behavior_sanitizer)
 __attribute__((no_sanitize("signed-integer-overflow"),
@@ -1213,12 +1325,25 @@ METHODDEF(boolean)
 decode_mcu_multi(j_decompress_ptr cinfo, JBLOCKROW *MCU_data)
 {
   huff_entropy_ptr entropy = (huff_entropy_ptr)cinfo->entropy;
+  size_t bytes_in_buffer = cinfo->src->bytes_in_buffer;
 
-  /* There are no restart markers if we get here. */
-  if (!entropy->pub.insufficient_data && cinfo->unread_marker == 0 &&
-      cinfo->src->bytes_in_buffer >= BUFSIZE * (size_t)cinfo->blocks_in_MCU &&
-      decode_mcu_fast_multi(cinfo, MCU_data))
-    return TRUE;
+  if (!entropy->pub.insufficient_data && cinfo->unread_marker == 0) {
+    if (cinfo->restart_interval) {
+      /* The last MCU before a marker usually isn't clean.  (The bytes that
+       * decode_mcu_slow() fetches in advance include the marker.)
+       */
+      if (entropy->restarts_to_go > 1 &&
+          bytes_in_buffer >= CLEAN_MAX_BYTES(cinfo->blocks_in_MCU) &&
+          decode_mcu_slow_multi(cinfo, MCU_data)) {
+        entropy->restarts_to_go--;
+        return TRUE;
+      }
+    } else {
+      if (bytes_in_buffer >= BUFSIZE * (size_t)cinfo->blocks_in_MCU &&
+          decode_mcu_fast_multi(cinfo, MCU_data))
+        return TRUE;
+    }
+  }
 
   return decode_mcu(cinfo, MCU_data);
 }

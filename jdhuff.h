@@ -178,6 +178,101 @@ EXTERN(void) jpeg_make_d_multi_tbl(const unsigned int *firsttbl, boolean isDC,
   (((~(bytes) - (~(bit_buf_type)0 / 0xFF)) & (bytes) & \
     (~(bit_buf_type)0 / 0xFF * 0x80)) != 0)
 
+/*
+ * Bit fetching for functions that decode only clean data, that is, data that
+ * is in the source buffer and has no marker or error in it.  When they
+ * encounter anything else, these functions have to return to the state at the
+ * beginning of the MCU and leave it to the functions that use the macros below
+ * to emit a warning, call fill_input_buffer(), etc.
+ *
+ * The bit buffer is left-justified here: the next bit of the input data stream
+ * is the highest one of "bits", and "num_bits" of them are valid.  Lower bits
+ * are either 0 or the same as those that follow in the source buffer.
+ *
+ * The bit buffer is refilled exactly when the macros below would do it, so the
+ * source buffer is in the same state after an MCU, whatever has decoded it.
+ */
+
+typedef struct {
+  const JOCTET *next_byte;      /* => next byte to read from source */
+  bit_buf_type bits;
+  int num_bits;
+} clean_bitread_state;
+
+#define CLEAN_LOAD_STATE(cinfop, permstate) { \
+  next_byte = cinfop->src->next_input_byte; \
+  num_bits = permstate.bits_left; \
+  bits = num_bits ? permstate.get_buffer << (BIT_BUF_SIZE - num_bits) : 0; \
+}
+
+#define CLEAN_SAVE_STATE(cinfop, permstate) { \
+  cinfop->src->bytes_in_buffer -= next_byte - cinfop->src->next_input_byte; \
+  cinfop->src->next_input_byte = next_byte; \
+  permstate.get_buffer = CLEAN_PEEK_BITS(num_bits); \
+  permstate.bits_left = num_bits; \
+}
+
+/* The next nbits bits, which may be 0 to 63 */
+#define CLEAN_PEEK_BITS(nbits)  ((bits >> 1) >> (BIT_BUF_SIZE - 1 - (nbits)))
+
+#define CLEAN_DROP_BITS(nbits) { \
+  bits <<= nbits; \
+  num_bits -= nbits; \
+}
+
+/* If there are less than nbits bits, then fetch as many bytes as
+ * jpeg_fill_bit_buffer() would.  This may read 8 bytes from the source buffer
+ * even if it needs less.
+ */
+#define CLEAN_CHECK_BIT_BUFFER(nbits, failaction) { \
+  if (num_bits < (nbits)) { \
+    bit_buf_type next_bytes = PEEK_8_BYTES(next_byte); \
+    if (!HAS_FF(next_bytes)) { \
+      bits |= next_bytes >> num_bits; \
+      next_byte += (BIT_BUF_SIZE - num_bits) >> 3; \
+      num_bits += (BIT_BUF_SIZE - num_bits) & ~7; \
+    } else { \
+      clean_bitread_state state; \
+      state.next_byte = next_byte; \
+      state.bits = bits;  state.num_bits = num_bits; \
+      if (!jpeg_fill_clean_bit_buffer(&state)) \
+        { failaction; } \
+      next_byte = state.next_byte; \
+      bits = state.bits;  num_bits = state.num_bits; \
+    } \
+  } \
+}
+
+/* The part of CLEAN_CHECK_BIT_BUFFER() that deals with 0xFF bytes.
+ * Returns FALSE if one of the bytes that are needed belongs to a marker.
+ */
+EXTERN(boolean) jpeg_fill_clean_bit_buffer(clean_bitread_state *state);
+
+/* Equivalent of HUFF_DECODE().  If HUFF_DECODE() would have to refill the bit
+ * buffer in the middle of a code, then this is treated as failure as well.
+ */
+#define CLEAN_HUFF_DECODE(result, nbits, htbl, failaction) { \
+  CLEAN_CHECK_BIT_BUFFER(HUFF_LOOKAHEAD, failaction) \
+  result = htbl->lookup[bits >> (BIT_BUF_SIZE - HUFF_LOOKAHEAD)]; \
+  nbits = result >> HUFF_LOOKAHEAD; \
+  result &= (1 << HUFF_LOOKAHEAD) - 1; \
+  if (nbits > HUFF_LOOKAHEAD) { \
+    while ((result = (int)CLEAN_PEEK_BITS(nbits)) > htbl->maxcode[nbits]) \
+      nbits++; \
+    if (nbits > 16 || nbits > num_bits) \
+      { failaction; } \
+    result = htbl->pub->huffval[(int)(result + htbl->valoffset[nbits])]; \
+  } \
+  CLEAN_DROP_BITS(nbits) \
+}
+
+/* Upper limit for the number of bytes that are read while decoding num_blocks
+ * blocks: up to 64 symbols of 31 bits per block, all bytes stuffed, plus 8
+ * stuffed bytes in the bit buffer, plus the 8 bytes that
+ * CLEAN_CHECK_BIT_BUFFER() looks at
+ */
+#define CLEAN_MAX_BYTES(num_blocks)  ((size_t)(num_blocks) * 496 + 16 + 8)
+
 #endif /* BIT_BUF_SIZE == 64 */
 
 
