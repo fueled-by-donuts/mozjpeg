@@ -93,8 +93,9 @@ typedef struct {
   int value[LANES];             /* and quantized value */
 } node;
 
-/* The memory manager aligns this to 32 bytes.  The vectors in it are aligned,
- * too, because the size of everything before them is a multiple of 32 bytes.
+/* jsimd_init_quantize_trellis_avx2() aligns this to 32 bytes.  The vectors in
+ * it are aligned, too, because the size of everything before them is a multiple
+ * of 32 bytes.
  */
 typedef struct {
   position positions[DCTSIZE2];

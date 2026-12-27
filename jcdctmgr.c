@@ -951,19 +951,35 @@ LOCAL(int) get_num_dc_trellis_candidates(int dc_quantval) {
 #define TRELLIS_DC  do_dc
 
 /* Some flags that allow the compiler to rearrange floating point expressions
- * don't define a macro.  See if it does that in this file.  The operands are
- * volatile, so it can't compute the results in advance.
+ * don't define a macro.  See if it does that in this file: with a difference,
+ * and with a sum and a division by a constant in loops, like those of
+ * quantize_trellis().  The operands are volatile, so it can't compute the
+ * results in advance.
  */
 LOCAL(boolean)
 is_float_math_strict(void)
 {
   volatile float small_value = 1.0f, large_value = 33554432.0f;  /* 2^25 */
   volatile float dividend = 5.0f;
-  float a = small_value, b = large_value, c = dividend;
-  volatile float quotient = c / 3.0f, inverse = 1.0f / 3.0f;
+  volatile JCOEF one = 1, large_coef = 4096;
+  volatile int count = DCTSIZE2;
+  volatile float quotient, inverse = 1.0f / 3.0f, product = dividend * inverse;
+  float a = small_value, b = large_value;
+  JCOEF coef[DCTSIZE2];
+  float sum = 0.0f;
+  int i, n = count;
 
-  return (a + b) - b == 0.0f && (b + a) - b == 0.0f &&
-         quotient != dividend * inverse;
+  /* Added one by one, the small values are lost: 2^24 + 1 rounds to 2^24. */
+  for (i = 0; i < DCTSIZE2; i++)
+    coef[i] = one;
+  coef[1] = large_coef;
+  for (i = 1; i < n; i++)
+    sum += coef[i] * coef[i];
+  for (i = 1; i < n; i++)
+    quotient = dividend / 3.0f;
+
+  return (a + b) - b < 0.5f && (b + a) - b < 0.5f && quotient < product &&
+         sum <= 16777216.0f;
 }
 
 #else
