@@ -625,13 +625,13 @@ if(WITH_ARITH_DEC)
 endif()
 
 # SIMD trellis quantization chooses the same coefficients as the C code only if
-# the compiler evaluates floating point expressions as they are written.  Not
-# all flags that change that can be seen in predefined macros, and only GCC and
-# Clang have been tested.
+# the compiler evaluates floating point expressions as they are written.
+# jcdctmgr.c checks that as well.  Only GCC and Clang have been tested.
 set(WITH_TRELLIS_SIMD 0)
+string(REGEX REPLACE "-fno-[a-z-]*" "" TRELLIS_C_FLAGS "${EFFECTIVE_C_FLAGS}")
 if(WITH_SIMD AND CPU_TYPE STREQUAL "x86_64" AND NOT MSVC AND
   CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND
-  NOT EFFECTIVE_C_FLAGS MATCHES "-Ofast|-f[a-z-]*math")
+  NOT TRELLIS_C_FLAGS MATCHES "-Ofast|-f[a-z-]*math|-ffp-model=[^s]")
   set(WITH_TRELLIS_SIMD 1)
   add_definitions(-DWITH_TRELLIS_SIMD)
 endif()

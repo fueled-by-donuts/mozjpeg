@@ -213,7 +213,7 @@ endforeach()
 if(WITH_TRELLIS_SIMD)
   set(SIMD_C_SOURCES x86_64/jctrellis-avx2.c)
   set_source_files_properties(${SIMD_C_SOURCES} PROPERTIES COMPILE_FLAGS
-    "-mavx2 -mtune=core-avx2 -ffp-contract=off -fsigned-char")
+    "-mavx2 -ffp-contract=off -fsigned-char")
 endif()
 
 if(MSVC_IDE OR XCODE)

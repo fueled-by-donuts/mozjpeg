@@ -143,10 +143,16 @@ GLOBAL(void *)
 jsimd_init_quantize_trellis_avx2(j_compress_ptr cinfo)
 {
   /* The memory manager's alignment can be set to less than 32 (ALIGN_SIZE). */
-  void *mem =
-    (*cinfo->mem->alloc_large) ((j_common_ptr)cinfo, JPOOL_IMAGE,
-                                sizeof(workspace) + 31);
-  workspace *w = (workspace *)(((size_t)mem + 31) & ~(size_t)31);
+  void *mem;
+  workspace *w;
+
+  /* Leave some room for the header that the memory manager adds. */
+  if (cinfo->mem->max_alloc_chunk < (long)sizeof(workspace) + 1024)
+    return NULL;
+
+  mem = (*cinfo->mem->alloc_large) ((j_common_ptr)cinfo, JPOOL_IMAGE,
+                                    sizeof(workspace) + 31);
+  w = (workspace *)(((size_t)mem + 31) & ~(size_t)31);
 
   w->initialized = FALSE;
   return w;

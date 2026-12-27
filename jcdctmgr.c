@@ -939,8 +939,8 @@ LOCAL(int) get_num_dc_trellis_candidates(int dc_quantval) {
 /* The SIMD version evaluates every expression in single precision, in the order
  * in which it is written, and without fused multiply-add.  Use it only if the
  * compiler does the same with the C code below, so that both always choose the
- * same coefficients.  CMakeLists.txt checks the compiler and its flags, because
- * not all of them can be seen here.
+ * same coefficients.  CMakeLists.txt checks the compiler and its flags, too, and
+ * is_float_math_strict() what the compiler does.
  */
 #if defined(WITH_TRELLIS_SIMD) && BITS_IN_JSAMPLE == 8 && \
     defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0 && \
@@ -949,6 +949,23 @@ LOCAL(int) get_num_dc_trellis_candidates(int dc_quantval) {
     !defined(__RECIPROCAL_MATH__)
 #define USE_TRELLIS_SIMD
 #define TRELLIS_DC  do_dc
+
+/* Some flags that allow the compiler to rearrange floating point expressions
+ * don't define a macro.  See if it does that in this file.  The operands are
+ * volatile, so it can't compute the results in advance.
+ */
+LOCAL(boolean)
+is_float_math_strict(void)
+{
+  volatile float small_value = 1.0f, large_value = 33554432.0f;  /* 2^25 */
+  volatile float dividend = 5.0f;
+  float a = small_value, b = large_value, c = dividend;
+  volatile float quotient = c / 3.0f, inverse = 1.0f / 3.0f;
+
+  return (a + b) - b == 0.0f && (b + a) - b == 0.0f &&
+         quotient != dividend * inverse;
+}
+
 #else
 #define TRELLIS_DC  cinfo->master->trellis_quant_dc
 #endif
@@ -1860,11 +1877,12 @@ _jinit_forward_dct(j_compress_ptr cinfo)
   fdct->trellis_workspace = NULL;
 #ifdef USE_TRELLIS_SIMD
   /* The work area would take memory from the coefficient arrays if there is a
-   * limit.  The C code needs less.
+   * limit.  The C code needs less.  This is NULL if the work area is too large
+   * for a single request.
    */
   if (cinfo->master->trellis_quant && !cinfo->arith_code &&
       !cinfo->master->trellis_eob_opt && cinfo->mem->max_memory_to_use <= 0 &&
-      jsimd_can_quantize_trellis())
+      is_float_math_strict() && jsimd_can_quantize_trellis())
     fdct->trellis_workspace = jsimd_init_quantize_trellis(cinfo);
 #endif
 
